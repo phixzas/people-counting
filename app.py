@@ -7,51 +7,82 @@ import os
 
 st.title("Live People Counter 👥 - No cv2 version")
 
+MODEL_URL = "https://github.com/ultralytics/assets/releases/download/v8.3.0/yolov8n.onnx"
+MODEL_PATH = "yolov8n.onnx"
+
 @st.cache_resource
 def load_model():
     import onnxruntime as ort
-    # Download model if not there
-    if not os.path.exists("yolov8n.onnx"):
+    # If file is missing OR too small, it is a broken LFS pointer - delete and re-download
+    if not os.path.exists(MODEL_PATH) or os.path.getsize(MODEL_PATH) < 1000000:
+        if os.path.exists(MODEL_PATH):
+            os.remove(MODEL_PATH)
         st.info("Downloading YOLO model first time... please wait 30s")
-        url = "https://github.com/ultralytics/assets/releases/download/v8.3.0/yolov8n.onnx"
-        r = requests.get(url)
-        open("yolov8n.onnx", "wb").write(r.content)
-    return ort.InferenceSession("yolov8n.onnx", providers=["CPUExecutionProvider"])
+        r = requests.get(MODEL_URL, timeout=60)
+        r.raise_for_status()
+        with open(MODEL_PATH, "wb") as f:
+            f.write(r.content)
+    return ort.InferenceSession(MODEL_PATH, providers=["CPUExecutionProvider"])
 
 session = load_model()
+input_name = session.get_inputs()[0].name
 
 ip_address = st.text_input("Enter IP Webcam Address:", value="192.168.100.134:8080")
 URL = f"http://{ip_address}/shot.jpg"
 run = st.checkbox("Start Camera")
 
+def iou(box1, box2):
+    x1 = max(box1[0], box2[0])
+    y1 = max(box1[1], box2[1])
+    x2 = min(box1[2], box2[2])
+    y2 = min(box1[3], box2[3])
+    inter = max(0, x2 - x1) * max(0, y2 - y1)
+    area1 = (box1[2] - box1[0]) * (box1[3] - box1[1])
+    area2 = (box2[2] - box2[0]) * (box2[3] - box2[1])
+    union = area1 + area2 - inter
+    return inter / union if union > 0 else 0
+
 def run_yolo(pil_img):
-    # Preprocess
+    orig_w, orig_h = pil_img.size
     img = pil_img.convert("RGB").resize((640, 640))
     arr = np.array(img).astype(np.float32) / 255.0
     arr = arr.transpose(2, 0, 1)  # HWC -> CHW
     arr = np.expand_dims(arr, axis=0)
-    # Inference
-    outputs = session.run(None, {session.get_inputs()[0].name: arr})
-    pred = outputs[0][0]  # shape (84, 8400)
+
+    outputs = session.run(None, {input_name: arr})
+    pred = outputs[0][0]  # (84, 8400)
     pred = pred.T  # (8400, 84)
-    boxes = []
+
+    candidates = []
     for det in pred:
-        conf = np.max(det[4:])
-        cls = np.argmax(det[4:])
+        scores = det[4:]
+        cls = int(np.argmax(scores))
+        conf = float(np.max(scores))
         if cls == 0 and conf > 0.5:  # class 0 = person
             cx, cy, w, h = det[0:4]
-            # Scale back to original image size
-            orig_w, orig_h = pil_img.size
-            x1 = int((cx - w/2) / 640 * orig_w)
-            y1 = int((cy - h/2) / 640 * orig_h)
-            x2 = int((cx + w/2) / 640 * orig_w)
-            y2 = int((cy + h/2) / 640 * orig_h)
-            boxes.append((x1, y1, x2, y2, float(conf)))
+            x1 = int((cx - w / 2) / 640 * orig_w)
+            y1 = int((cy - h / 2) / 640 * orig_h)
+            x2 = int((cx + w / 2) / 640 * orig_w)
+            y2 = int((cy + h / 2) / 640 * orig_h)
+            candidates.append((x1, y1, x2, y2, conf))
+
+    # NMS - remove duplicate boxes
+    candidates = sorted(candidates, key=lambda x: x[4], reverse=True)
+    boxes = []
+    for cand in candidates:
+        keep = True
+        for kept in boxes:
+            if iou(cand, kept) > 0.45:
+                keep = False
+                break
+        if keep:
+            boxes.append(cand)
     return boxes
 
 if run:
     try:
         response = requests.get(URL, timeout=5)
+        response.raise_for_status()
         img = Image.open(BytesIO(response.content)).convert("RGB")
         boxes = run_yolo(img)
         draw = ImageDraw.Draw(img)
