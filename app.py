@@ -1,8 +1,3 @@
-
-Mayor Sax
-2:58 PM (0 minutes ago)
-to me
-
 import streamlit as st
 from PIL import Image, ImageDraw
 import requests
