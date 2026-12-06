@@ -1,3 +1,8 @@
+
+Mayor Sax
+2:58 PM (0 minutes ago)
+to me
+
 import streamlit as st
 from PIL import Image, ImageDraw
 import requests
@@ -7,25 +12,49 @@ import os
 
 st.title("Live People Counter 👥 - No cv2 version")
 
-MODEL_URL = "https://github.com/ultralytics/assets/releases/download/v8.3.0/yolov8n.onnx"
 MODEL_PATH = "yolov8n.onnx"
+
+# Try these in order until one works
+MODEL_URLS = [
+    "https://github.com/ultralytics/assets/releases/download/v8.3.0/yolov8n.onnx",
+    "https://github.com/ultralytics/assets/releases/download/v8.2.0/yolov8n.onnx",
+    "https://huggingface.co/Ultralytics/YOLOv8/resolve/main/yolov8n.onnx",
+]
 
 @st.cache_resource
 def load_model():
     import onnxruntime as ort
-    # If file is missing OR too small, it is a broken LFS pointer - delete and re-download
-    if not os.path.exists(MODEL_PATH) or os.path.getsize(MODEL_PATH) < 1000000:
-        if os.path.exists(MODEL_PATH):
-            os.remove(MODEL_PATH)
+
+    # If file is missing OR too small, it is corrupted - delete it
+    if os.path.exists(MODEL_PATH) and os.path.getsize(MODEL_PATH) < 1000000:
+        os.remove(MODEL_PATH)
+
+    if not os.path.exists(MODEL_PATH):
         st.info("Downloading YOLO model first time... please wait 30s")
-        r = requests.get(MODEL_URL, timeout=60)
-        r.raise_for_status()
-        with open(MODEL_PATH, "wb") as f:
-            f.write(r.content)
+        downloaded = False
+        headers = {"User-Agent": "Mozilla/5.0"}
+        for url in MODEL_URLS:
+            try:
+                r = requests.get(url, headers=headers, timeout=60, allow_redirects=True)
+                r.raise_for_status()
+                # GitHub sometimes returns HTML error page instead of model
+                if len(r.content) < 1000000:
+                    continue
+                with open(MODEL_PATH, "wb") as f:
+                    f.write(r.content)
+                downloaded = True
+                break
+            except Exception as e:
+                print(f"Failed {url}: {e}")
+                continue
+
+        if not downloaded:
+            st.error("Could not download model. Please reboot the app and try again.")
+            st.stop()
+
     return ort.InferenceSession(MODEL_PATH, providers=["CPUExecutionProvider"])
 
 session = load_model()
-input_name = session.get_inputs()[0].name
 
 ip_address = st.text_input("Enter IP Webcam Address:", value="192.168.100.134:8080")
 URL = f"http://{ip_address}/shot.jpg"
@@ -43,28 +72,27 @@ def iou(box1, box2):
     return inter / union if union > 0 else 0
 
 def run_yolo(pil_img):
-    orig_w, orig_h = pil_img.size
     img = pil_img.convert("RGB").resize((640, 640))
     arr = np.array(img).astype(np.float32) / 255.0
-    arr = arr.transpose(2, 0, 1)  # HWC -> CHW
+    arr = arr.transpose(2, 0, 1)
     arr = np.expand_dims(arr, axis=0)
 
-    outputs = session.run(None, {input_name: arr})
+    outputs = session.run(None, {session.get_inputs()[0].name: arr})
     pred = outputs[0][0]  # (84, 8400)
     pred = pred.T  # (8400, 84)
 
+    orig_w, orig_h = pil_img.size
     candidates = []
     for det in pred:
-        scores = det[4:]
-        cls = int(np.argmax(scores))
-        conf = float(np.max(scores))
-        if cls == 0 and conf > 0.5:  # class 0 = person
+        conf = np.max(det[4:])
+        cls = np.argmax(det[4:])
+        if cls == 0 and conf > 0.5:
             cx, cy, w, h = det[0:4]
             x1 = int((cx - w / 2) / 640 * orig_w)
             y1 = int((cy - h / 2) / 640 * orig_h)
             x2 = int((cx + w / 2) / 640 * orig_w)
             y2 = int((cy + h / 2) / 640 * orig_h)
-            candidates.append((x1, y1, x2, y2, conf))
+            candidates.append((x1, y1, x2, y2, float(conf)))
 
     # NMS - remove duplicate boxes
     candidates = sorted(candidates, key=lambda x: x[4], reverse=True)
@@ -88,7 +116,7 @@ if run:
         draw = ImageDraw.Draw(img)
         for (x1, y1, x2, y2, conf) in boxes:
             draw.rectangle([x1, y1, x2, y2], outline="green", width=3)
-            draw.text((x1, y1), f"person {conf:.2f}", fill="red")
+            draw.text((x1, max(0, y1 - 12)), f"person {conf:.2f}", fill="red")
         st.image(img, caption=f"People: {len(boxes)}")
         st.success(f"Connected! Found {len(boxes)} people")
     except Exception as e:
