@@ -11,9 +11,9 @@ MODEL_PATH = "yolov8n.onnx"
 
 # Try these in order until one works
 MODEL_URLS = [
-    "https://cdn.jsdelivr.net/gh/ultralytics/assets@v8.3.0/yolov8n.onnx",
-    "https://cdn.jsdelivr.net/gh/ultralytics/assets@v8.2.0/yolov8n.onnx",
-    "https://huggingface.co/Ultralytics/YOLOv8/resolve/main/yolov8n.onnx?download=true",
+    "https://huggingface.co/unileon-robotics/YOLO8-ONNX/resolve/main/yolov8n.onnx?download=true",
+    "https://huggingface.co/Souparna28/lowpower-vehicle-yolov8n/resolve/main/yolov8n.onnx?download=true",
+    "https://huggingface.co/Xuban/yolo_weights_database/resolve/main/yolov8n.onnx?download=true",
 ]
 
 @st.cache_resource
